@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kır ve Yap 2.0</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;font-family:Arial;background:#87ceeb}
+canvas{display:block}
+#top{
+ position:absolute;top:10px;width:100%;text-align:center;
+ color:white;font-size:30px;font-weight:bold;
+ text-shadow:2px 3px 5px black;pointer-events:none
+}
+#help{
+ position:absolute;top:65px;left:10px;background:#111a;
+ color:white;padding:12px;border-radius:10px;font-size:13px;
+ line-height:1.7
+}
+#cross{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:white;font-size:28px;pointer-events:none}
+#bottom{position:absolute;bottom:15px;left:50%;transform:translateX(-50%);display:flex;gap:4px}
+.slot{width:53px;height:53px;border:3px solid #777;background:#222b;border-radius:7px;display:grid;place-items:center;color:white;font-size:25px}
+.slot.active{border-color:white;background:#777b}
+#stats{position:absolute;top:10px;right:12px;color:white;text-shadow:1px 2px 3px black;text-align:right;font-weight:bold;line-height:1.8}
+#health{color:#ff4545;font-size:22px}
+#msg{position:absolute;top:43%;width:100%;text-align:center;color:white;text-shadow:2px 2px 4px black;font-size:20px;pointer-events:none}
+#start{position:absolute;inset:0;background:#0009;display:flex;align-items:center;justify-content:center;flex-direction:column;color:white;text-align:center}
+#start button{padding:15px 35px;font-size:22px;border:0;border-radius:10px;background:#55aa38;color:white;cursor:pointer;font-weight:bold}
+</style>
+</head>
+<body>
+
+<div id="top">⛏ KIR VE YAP 2.0 🧱</div>
+
+<div id="help">
+<b>KONTROLLER</b><br>
+W A S D : Hareket<br>
+SPACE : Zıpla<br>
+SHIFT : Koş<br>
+Sol tık : Blok kır / saldır<br>
+Sağ tık : Blok koy<br>
+1-9 : Blok seç<br>
+Fare : Etrafa bak
+</div>
+
+<div id="stats">
+<div id="health">❤️❤️❤️❤️❤️</div>
+<div id="day">☀️ Gündüz</div>
+<div id="pos">X: 0 Z: 0</div>
+<div id="mobs">Mob: 0</div>
+</div>
+
+<div id="cross">+</div>
+<div id="msg"></div>
+<div id="bottom"></div>
+
+<div id="start">
+<h1>🌍 KIR VE YAP 2.0</h1>
+<p>Sonsuz dünyanı keşfet!</p>
+<button id="play">OYUNA BAŞLA</button>
+<p>Bilgisayar için WASD ve fare önerilir.</p>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+if(!window.THREE) {
+ document.getElementById("msg").textContent="Oyun için internet bağlantısı gerekli.";
+ throw new Error("Three.js yüklenemedi");
+}
+
+// AYARLAR
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87ceeb);
+scene.fog=new THREE.Fog(0x87ceeb,25,95);
+
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.1,300);
+camera.position.set(0,8,5);
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputEncoding=THREE.sRGBEncoding;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xc8e6ff,0x52633a,1.7));
+
+const sun=new THREE.DirectionalLight(0xfff3d0,2.2);
+sun.position.set(30,60,20);
+sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+scene.add(sun);
+
+// BLOKLAR
+const colors={
+ grass:0x62ae42,dirt:0x79502d,stone:0x888888,
+ wood:0x81502d,leaves:0x267d35,sand:0xd9c486,
+ bedrock:0x292929,coal:0x343434,
+ iron:0xd1a58b,gold:0xffd52c,
+ diamond:0x29e8eb,emerald:0x22c66c
+};
+
+const icons={
+ grass:"🌱",dirt:"🟫",stone:"🪨",wood:"🪵",
+ leaves:"🌿",sand:"🟨",coal:"⚫",
+ iron:"🩶",gold:"🟡",diamond:"💎",emerald:"💚"
+};
+
+const names={
+ grass:"Çimen",dirt:"Toprak",stone:"Taş",
+ wood:"Odun",leaves:"Yaprak",sand:"Kum",
+ coal:"Kömür",iron:"Demir",gold:"Altın",
+ diamond:"Elmas",emerald:"Zümrüt"
+};
+
+const mats={};
+for(const k in colors){
+ mats[k]=new THREE.MeshStandardMaterial({
+  color:colors[k],roughness:.88
+ });
+}
+
+const geo=new THREE.BoxGeometry(1,1,1);
+const blockMap=new Map();
+const chunks=new Map();
+const CHUNK=16;
+const RADIUS=2;
+
+function key(x,y,z){return x+","+y+","+z}
+function chunkKey(x,z){return x+","+z}
+function random(x,z){
+ let n=Math.sin(x*127.1+z*311.7)*43758.5453;
+ return n-Math.floor(n);
+}
+function heightAt(x,z){
+ return Math.floor(
+  5+
+  Math.sin(x*.045)*3+
+  Math.cos(z*.055)*3+
+  Math.sin((x+z)*.025)*4+
+  random(Math.floor(x/4),Math.floor(z/4))*2
+ );
+}
+
+function addBlock(x,y,z,type){
+ const k=key(x,y,z);
+ if(blockMap.has(k))return;
+ const mesh=new THREE.Mesh(geo,mats[type]||mats.stone);
+ mesh.position.set(x,y,z);
+ mesh.castShadow=true;
+ mesh.receiveShadow=true;
+ mesh.userData={x,y,z,type};
+ scene.add(mesh);
+ blockMap.set(k,mesh);
+ return mesh;
+}
+
+function removeBlock(mesh){
+ const d=mesh.userData;
+ scene.remove(mesh);
+ blockMap.delete(key(d.x,d.y,d.z));
+ const cx=Math.floor(d.x/CHUNK);
+ const cz=Math.floor(d.z/CHUNK);
+ const c=chunks.get(chunkKey(cx,cz));
+ if(c)c.blocks.delete(key(d.x,d.y,d.z));
+}
+
+// AĞAÇLAR
+function makeTree(x,y,z){
+ for(let i=1;i<=4;i++)addBlock(x,y+i,z,"wood");
+ for(let dx=-2;dx<=2;dx++)
+ for(let dz=-2;dz<=2;dz++)
+ for(let dy=3;dy<=5;dy++){
+  if(Math.abs(dx)+Math.abs(dz)+(dy===5?1:0)<=4){
+   addBlock(x+dx,y+dy,z+dz,"leaves");
+  }
+ }
+}
+
+// SONSUZ CHUNK SİSTEMİ
+function generateChunk(cx,cz){
+ const ck=chunkKey(cx,cz);
+ if(chunks.has(ck))return;
+
+ const data={blocks:new Set()};
+ chunks.set(ck,data);
+
+ for(let x=cx*CHUNK;x<(cx+1)*CHUNK;x++){
+  for(let z=cz*CHUNK;z<(cz+1)*CHUNK;z++){
+   const h=heightAt(x,z);
+   const beach=h<=3;
+
+   for(let y=0;y<=h;y++){
+    let type="stone";
+
+    if(y===h)type=beach?"sand":"grass";
+    else if(y>=h-2)type=beach?"sand":"dirt";
+
+    // Yer altı madenleri
+    if(y>1 && y<h-2){
+     const r=random(x*17+y,z*19-y);
+     if(r<.025)type="coal";
+     else if(r<.037)type="iron";
+     else if(r<.041)type="gold";
+     else if(r<.043)type="diamond";
+     else if(r<.045)type="emerald";
+    }
+
+    if(y===0)type="bedrock";
+    const b=addBlock(x,y,z,type);
+    if(b)data.blocks.add(key(x,y,z));
+   }
+
+   // Ağaçlar
+   if(!beach && random(x+100,z+200)>.982){
+    makeTree(x,h,z);
+   }
+  }
+ }
+}
+
+function updateChunks(){
+ const px=Math.floor(camera.position.x/CHUNK);
+ const pz=Math.floor(camera.position.z/CHUNK);
+
+ for(let x=px-RADIUS;x<=px+RADIUS;x++)
+ for(let z=pz-RADIUS;z<=pz+RADIUS;z++)
+ generateChunk(x,z);
+
+ for(const [ck,data] of chunks){
+  const [x,z]=ck.split(",").map(Number);
+  if(Math.abs(x-px)>RADIUS+1||Math.abs(z-pz)>RADIUS+1){
+   for(const k of data.blocks){
+    const mesh=blockMap.get(k);
+    if(mesh){scene.remove(mesh);blockMap.delete(k)}
+   }
+   chunks.delete(ck);
+  }
+ }
+}
+
+// ENVANTER
+const types=[
+ "grass","dirt","stone","wood","leaves",
+ "sand","coal","iron","gold"
+];
+let selected=0;
+const inv=document.getElementById("bottom");
+
+function updateInventory(){
+ inv.innerHTML="";
+ types.forEach((t,i)=>{
+  const el=document.createElement("div");
+  el.className="slot "+(i===selected?"active":"");
+  el.style.background="#"+colors[t].toString(16).padStart(6,"0");
+  el.textContent=icons[t];
+  el.title=names[t];
+  inv.appendChild(el);
+ });
+}
+updateInventory();
+
+// OYUNCU
+let yaw=0,pitch=0;
+let locked=false;
+let velocityY=0;
+let onGround=false;
+let health=10;
+let time=0;
+let damageCooldown=0;
+
+const keys={};
+document.addEventListener("keydown",e=>{
+ keys[e.code]=true;
+ if(e.code.startsWith("Digit")){
+  const n=Number(e.code.slice(5))-1;
+  if(n>=0&&n<types.length){
+   selected=n;
+   updateInventory();
+  }
+ }
+});
+document.addEventListener("keyup",e=>keys[e.code]=false);
+
+document.addEventListener("mousemove",e=>{
+ if(!locked)return;
+ yaw-=e.movementX*.002;
+ pitch-=e.movementY*.002;
+ pitch=Math.max(-1.5,Math.min(1.5,pitch));
+});
+
+document.addEventListener("contextmenu",e=>e.preventDefault());
+
+document.getElementById("play").onclick=()=>{
+ renderer.domElement.requestPointerLock();
+ document.getElementById("start").style.display="none";
+};
+
+document.addEventListener("pointerlockchange",()=>{
+ locked=document.pointerLockElement===renderer.domElement;
+ if(!locked && health>0){
+  document.getElementById("start").style.display="flex";
+ }
+});
+
+const ray=new THREE.Raycaster();
+
+function targetBlock(){
+ ray.setFromCamera(new THREE.Vector2(0,0),camera);
+ ray.far=7;
+ const hits=ray.intersectObjects(Array.from(blockMap.values()));
+ return hits[0]||null;
+}
+
+// MOB SİSTEMİ
+const mobs=[];
+const mobMaterials={
+ zombie:0x428d39,
+ skeleton:0xe0ddc9,
+ spider:0x292027,
+ sheep:0xf0e9d9
+};
+
+function createMob(type,x,z){
+ const group=new THREE.Group();
+ const bodyMat=new THREE.MeshStandardMaterial({
+  color:mobMaterials[type]
+ });
+ const dark=new THREE.MeshStandardMaterial({color:0x303030});
+ const head=new THREE.Mesh(
+  new THREE.BoxGeometry(.65,.65,.65),bodyMat
+ );
+ head.position.y=1.55;
+ group.add(head);
+
+ const body=new THREE.Mesh(
+  new THREE.BoxGeometry(.7,.9,.4),bodyMat
+ );
+ body.position.y=.9;
+ group.add(body);
+
+ for(let i=0;i<4;i++){
+  const leg=new THREE.Mesh(
+   new THREE.BoxGeometry(.19,.55,.19),dark
+  );
+  leg.position.set(i%2?.22:-.22,.28,i<2?.12:-.12);
+  group.add(leg);
+ }
+
+ const eyeMat=new THREE.MeshBasicMaterial({color:0xff2222});
+ for(let i=-1;i<=1;i+=2){
+  const eye=new THREE.Mesh(
+   new THREE.BoxGeometry(.1,.1,.04),
+   type==="skeleton"?dark:eyeMat
+  );
+  eye.position.set(i*.16,1.6,-.33);
+  group.add(eye);
+ }
+
+ if(type==="spider"){
+  body.scale.set(1.5,.5,1.4);
+  head.scale.set(.5,.45,.5);
+  head.position.y=.7;
+  body.position.y=.45;
+ }
+
+ group.position.set(x,heightAt(Math.floor(x),Math.floor(z))+1,z);
+ scene.add(group);
+
+ mobs.push({
+  group,type,hp:type==="sheep"?3:5,
+  speed:type==="spider"?.045:.025,
+  direction:Math.random()*6.28,
+  attack:0
+ });
+}
+
+function spawnMobs(){
+ while(mobs.length<12){
+  const x=camera.position.x+(Math.random()-.5)*45;
+  const z=camera.position.z+(Math.random()-.5)*45;
+  const type=["zombie","skeleton","spider","sheep"][
+   Math.floor(Math.random()*4)
+  ];
+  createMob(type,x,z);
+ }
+}
+
+function updateMobs(){
+ for(let i=mobs.length-1;i>=0;i--){
+  const m=mobs[i];
+  const p=m.group.position;
+  const dx=camera.position.x-p.x;
+  const dz=camera.position.z-p.z;
+  const dist=Math.sqrt(dx*dx+dz*dz);
+
+  if(dist>100){
+   scene.remove(m.group);
+   mobs.splice(i,1);
+   continue;
+  }
+
+  if(m.type!=="sheep" && dist<13){
+   m.direction=Math.atan2(dx,dz);
+   p.x+=Math.sin(m.direction)*m.speed;
+   p.z+=Math.cos(m.direction)*m.speed;
+  }else{
+   if(Math.random()<.015)m.direction=Math.random()*6.28;
+   p.x+=Math.sin(m.direction)*m.speed*.5;
+   p.z+=Math.cos(m.direction)*m.speed*.5;
+  }
+
+  p.y=heightAt(Math.floor(p.x),Math.floor(p.z))+1;
+  m.group.rotation.y=m.direction;
+
+  if(dist<1.4 && m.type!=="sheep"){
+   m.attack--;
+   if(m.attack<=0){
+    health=Math.max(0,health-1);
+    damageCooldown=30;
+    m.attack=65;
+   }
+  }
+ }
+ document.getElementById("mobs").textContent="Mob: "+mobs.length;
+}
+
+// BLOK KIRMA VE YERLEŞTİRME
+renderer.domElement.addEventListener("mousedown",e=>{
+ if(!locked || health<=0)return;
+ const hit=targetBlock();
+ if(!hit)return;
+
+ if(e.button===0){
+  const obj=hit.object;
+  const d=obj.userData;
+  if(d.type!=="bedrock"){
+   removeBlock(obj);
+  }
+  // Mob vurma
+  const origin=camera.position.clone();
+  const direction=new THREE.Vector3();
+  camera.getWorldDirection(direction);
+  const mobHit=new THREE.Raycaster(origin,direction,0,4);
+  for(let i=mobs.length-1;i>=0;i--){
+   const m=mobs[i];
+   if(mobHit.intersectObject(m.group,true).length){
+    m.hp-=2;
+    if(m.hp<=0){
+     scene.remove(m.group);
+     mobs.splice(i,1);
+    }
+    break;
+   }
+  }
+ }
+
+ if(e.button===2){
+  const p=hit.object.position.clone().add(hit.face.normal);
+  const x=Math.round(p.x),y=Math.round(p.y),z=Math.round(p.z);
+
+  if(camera.position.distanceTo(new THREE.Vector3(x,y,z))>1.3){
+   const b=addBlock(x,y,z,types[selected]);
+   if(b){
+    const ck=chunkKey(
+     Math.floor(x/CHUNK),Math.floor(z/CHUNK)
+    );
+    if(chunks.has(ck))chunks.get(ck).blocks.add(key(x,y,z));
+   }
+  }
+ }
+});
+
+// GÜNDÜZ VE GECE
+const skyDay=new THREE.Color(0x87ceeb);
+const skyNight=new THREE.Color(0x101a39);
+
+function updateTime(){
+ time+=.00025;
+ const daylight=(Math.sin(time)+1)/2;
+ sun.intensity=.2+daylight*2;
+ sun.color.setRGB(
+  1,.65+daylight*.35,.45+daylight*.55
+ );
+ const sky=skyNight.clone().lerp(skyDay,daylight);
+ scene.background.copy(sky);
+ scene.fog.color.copy(sky);
+
+ document.getElementById("day").textContent=
+  daylight<.25?"🌙 Gece":"☀️ Gündüz";
+}
+
+// OYUN DÖNGÜSÜ
+let frames=0;
+
+function animate(){
+ requestAnimationFrame(animate);
+ if(health<=0){
+  document.getElementById("msg").textContent="💀 ÖLDÜN! Sayfayı yenileyerek yeniden başla.";
+  renderer.render(scene,camera);
+  return;
+ }
+
+ if(locked){
+  const speed=keys.ShiftLeft?.19:.105;
+  const forward=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw));
+  const right=new THREE.Vector3(Math.cos(yaw),0,-Math.sin(yaw));
+
+  if(keys.KeyW)camera.position.addScaledVector(forward,speed);
+  if(keys.KeyS)camera.position.addScaledVector(forward,-speed);
+  if(keys.KeyA)camera.position.addScaledVector(right,-speed);
+  if(keys.KeyD)camera.position.addScaledVector(right,speed);
+
+  if(keys.Space&&onGround){
+   velocityY=.22;
+   onGround=false;
+  }
+
+  velocityY-=.009;
+  camera.position.y+=velocityY;
+
+  const floor=heightAt(
+   Math.floor(camera.position.x),
+   Math.floor(camera.position.z)
+  )+2.7;
+
+  if(camera.position.y<floor){
+   camera.position.y=floor;
+   velocityY=0;
+   onGround=true;
+  }
+
+  camera.rotation.order="YXZ";
+  camera.rotation.y=yaw;
+  camera.rotation.x=pitch;
+ }
+
+ if(++frames%30===0){
+  updateChunks();
+  spawnMobs();
+ }
+
+ if(frames%2===0)updateMobs();
+
+ updateTime();
+
+ if(damageCooldown>0)damageCooldown--;
+
+ document.getElementById("health").textContent=
+  "❤️".repeat(health)+"🖤".repeat(10-health);
+
+ document.getElementById("pos").textContent=
+  "X: "+Math.floor(camera.position.x)+
+  " Z: "+Math.floor(camera.position.z);
+
+ renderer.render(scene,camera);
+}
+
+generateChunk(0,0);
+updateChunks();
+spawnMobs();
+animate();
+
+window.addEventListener("resize",()=>{
+ camera.aspect=innerWidth/innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
